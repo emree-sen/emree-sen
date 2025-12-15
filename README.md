@@ -1,5 +1,5 @@
 # ⚜ About Me:
-🌱 I am a passionate Computer Engineering student dedicated to continuously learning new things. With a strong drive for innovation and problem-solving, I thrive on exploring the latest technologies and expanding my skill set.
+🌱 I am a Computer Engineering graduate with a strong passion for continuous learning and professional growth. Driven by innovation and problem-solving, I actively engage in exploring modern technologies and applying my skills to develop effective and scalable solutions.
 
 
 ## 🌐 Socials:
