@@ -1,7 +1,7 @@
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
-    <img src="assets/banner-light.svg" width="800" alt="Emre Şen: I build tools for learning. A pixel landscape with Vickie the mouse and the Hazne arch.">
+    <img src="assets/banner-light.svg" width="804" alt="A pixel-art desk by a window: a bookshelf, a desk lamp, code on the monitor and an LED sign that spells Emre Şen.">
   </picture>
 </p>
 

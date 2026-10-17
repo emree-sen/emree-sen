@@ -1,0 +1,843 @@
+"""The banner: a desk by a window, by day and by night.
+
+Every lit pixel is a (material, level) pair. A material has a six-step ramp
+per theme (0 = outline, 3 = base, 5 = highlight); shadows lean blue, lights
+lean yellow, and the night ramps turn warm at the top so lamp light reads as
+lamp light. A light map (window by day; lamp, monitor and LED board by night)
+raises or lowers levels through a 4x4 ordered dither. Emissive pixels (sky,
+screen, LEDs, bulb) keep their colour.
+
+The bookshelf, the lamp and the plant come from art/pixellab-day.png, a
+PixelLab (pixflux) redraw of this scene's day render: inside each object's
+box its pixels replace ours, except where they look like wall or desk. At
+night they are relit with the same light map, so both themes show the same
+objects.
+"""
+
+import colorsys
+import math
+import os
+import random
+import sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+from pixel import Canvas  # noqa: E402
+
+W, H = 268, 84
+BORROWED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "art", "pixellab-day.png")
+BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+
+# ---------------------------------------------------------------- colour
+
+
+def rgb(c):
+    return tuple(int(c[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+
+def hexc(t):
+    return "#%02x%02x%02x" % tuple(max(0, min(255, round(v * 255))) for v in t)
+
+
+def mix(a, b, t):
+    a, b = rgb(a), rgb(b)
+    return hexc(tuple(x + (y - x) * t for x, y in zip(a, b)))
+
+
+def scale(c, k):
+    return hexc(tuple(v * k for v in rgb(c)))
+
+
+def _toward(h, target, amount):
+    d = ((target - h + 540) % 360) - 180
+    return (h + max(-amount, min(amount, d))) % 360
+
+
+def day_ramp(base):
+    h, l, s = colorsys.rgb_to_hls(*rgb(base))
+    h *= 360
+    out = []
+    for k in range(6):
+        d = k - 3
+        if d < 0:
+            hh, ll, ss = _toward(h, 250, 10 * -d), l + d * 0.115, min(1, s + 0.05 * -d)
+        elif d > 0:
+            hh, ll, ss = _toward(h, 55, 7 * d), l + d * 0.095, max(0, s - 0.07 * d)
+        else:
+            hh, ll, ss = h, l, s
+        out.append(hexc(colorsys.hls_to_rgb(hh / 360, max(0.035, min(0.96, ll)), ss)))
+    return out
+
+
+def night_ramp(base):
+    d = day_ramp(base)
+    mood = lambda c: scale(mix(c, "#1e2448", 0.5), 0.72)  # noqa: E731
+    warm = lambda c, t: scale(mix(c, "#ffb066", t), 0.94)  # noqa: E731
+    return [mood(d[0]), mood(d[1]), mood(d[2]), mood(d[3]), warm(d[3], 0.28), warm(d[4], 0.34)]
+
+
+MATERIALS = {
+    "wall": "#9db7c4", "wood": "#a8703f", "floor": "#7a5a48", "metal": "#4a5068",
+    "plastic": "#a7adbf", "lamp": "#f2a516", "plant": "#4c9a52", "pot": "#c4683f",
+    "ceramic": "#d9dde8", "fabric": "#d9902a", "brass": "#d4a73a", "coffee": "#6a3e26",
+    "cream": "#efe4cf", "chair": "#3d6f7d",
+    "b1": "#b8463e", "b2": "#3f63a8", "b3": "#4f8a57", "b4": "#d4a03a", "b5": "#7253a0",
+    "b6": "#d9cbb0", "b7": "#3a8f99",
+}
+RAMPS = {
+    "light": {m: day_ramp(c) for m, c in MATERIALS.items()},
+    "dark": {m: night_ramp(c) for m, c in MATERIALS.items()},
+}
+
+# ---------------------------------------------------------------- scene
+
+
+class Layer:
+    """Cells are (material, level) or ("E", colour)."""
+
+    def __init__(self):
+        self.cells = {}
+
+    def put(self, x, y, mat, lvl=3):
+        if 0 <= x < W and 0 <= y < H:
+            self.cells[(x, y)] = (mat, lvl)
+
+    def emit(self, x, y, color):
+        if 0 <= x < W and 0 <= y < H:
+            self.cells[(x, y)] = ("E", color)
+
+    def rect(self, x, y, w, h, mat, lvl=3):
+        for yy in range(y, y + h):
+            for xx in range(x, x + w):
+                self.put(xx, yy, mat, lvl)
+
+
+def render(layer, theme, light):
+    cv = Canvas(W, H)
+    ramps = RAMPS[theme]
+    for (x, y), (mat, lvl) in layer.cells.items():
+        if mat == "E":
+            cv.set(x, y, lvl)
+            continue
+        b = ((BAYER[y % 4][x % 4] + 0.5) / 16 - 0.5) * 0.4  # dither only near a band's edge
+        adj = math.floor(light(x, y) + 0.5 + b)
+        cv.set(x, y, ramps[mat][max(0, min(5, lvl + adj))])
+    return cv
+
+
+def inside_poly(px, py, pts):
+    inside = False
+    j = len(pts) - 1
+    for i in range(len(pts)):
+        xi, yi = pts[i]
+        xj, yj = pts[j]
+        if (yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def outline_of(points):
+    pts = set(points)
+    ring = set()
+    for x, y in pts:
+        for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+            if (x + dx, y + dy) not in pts:
+                ring.add((x + dx, y + dy))
+    return ring
+
+
+# ---------------------------------------------------------------- pieces
+
+DESK_Y = 55  # first row of the desk's top surface
+
+
+def wall(L, glass):
+    for y in range(DESK_Y):
+        for x in range(W):
+            if glass(x, y):
+                continue
+            lvl = 3
+            if (x % 10 == 0 and y % 10 == 2) or (x % 10 == 5 and y % 10 == 7):
+                lvl = 4
+            if y == 0:
+                lvl = 2
+            if y == DESK_Y - 1:
+                lvl = 2
+            L.put(x, y, "wall", lvl)
+
+
+def desk(L, rnd):
+    for x in range(W):
+        for y in range(DESK_Y, DESK_Y + 4):
+            L.put(x, y, "wood", 3)
+        L.put(x, DESK_Y, "wood", 2)
+        L.put(x, DESK_Y + 4, "wood", 4)
+        L.put(x, DESK_Y + 5, "wood", 3)
+        L.put(x, DESK_Y + 6, "wood", 1)
+    for _ in range(26):  # grain
+        x, y, n = rnd.randrange(W), rnd.randrange(DESK_Y + 1, DESK_Y + 4), rnd.randrange(3, 9)
+        for i in range(n):
+            L.put(x + i, y, "wood", 2 if rnd.random() < 0.8 else 4)
+    top = DESK_Y + 7
+    for y in range(top, H):  # knee space: wall in shadow, then floor
+        for x in range(W):
+            if y >= H - 6:
+                L.put(x, y, "floor", 2 if (x + (y // 3) * 7) % 23 == 0 else 3 if y > H - 6 else 4)
+            else:
+                L.put(x, y, "wall", 0 if y < top + 3 else 1)
+    for x0, x1 in ((2, 70), (194, 266)):  # cabinets
+        for y in range(top, H - 1):
+            for x in range(x0, x1):
+                edge = x in (x0, x1 - 1)
+                L.put(x, y, "wood", 0 if edge else (2 if x == x0 + 1 else 3))
+        for x in range(x0, x1):
+            L.put(x, H - 1, "wood", 0)
+        for dy in (top + 2, top + 12):
+            for y in range(dy, dy + 9):
+                for x in range(x0 + 3, x1 - 3):
+                    lvl = 3
+                    if y == dy or x == x0 + 3:
+                        lvl = 1
+                    elif y == dy + 8 or x == x1 - 4:
+                        lvl = 4
+                    L.put(x, y, "wood", lvl)
+            kx = (x0 + x1) // 2
+            for x in range(kx - 3, kx + 3):
+                L.put(x, dy + 4, "brass", 4 if x < kx else 3)
+                L.put(x, dy + 5, "brass", 1)
+
+
+def shelf(L, rnd):
+    x0, x1, y0 = 5, 48, 3
+    boards = [y0, 18, 34, 50]
+    for y in range(y0, 53):
+        for x in range(x0, x1):
+            L.put(x, y, "wood", 1)
+    for y in range(y0, 53):
+        for x in (x0, x0 + 1):
+            L.put(x, y, "wood", 0 if x == x0 else 2)
+        for x in (x1 - 2, x1 - 1):
+            L.put(x, y, "wood", 0 if x == x1 - 1 else 4)
+    for by in boards:
+        for x in range(x0, x1):
+            L.put(x, by, "wood", 5 if 0 < x - x0 < x1 - x0 - 1 else 0)
+            L.put(x, by + 1, "wood", 3)
+            L.put(x, by + 2, "wood", 0)
+        for x in range(x0 + 2, x1 - 2):
+            L.put(x, by + 3, "wood", 0)
+    for x in range(x0, x1):
+        L.put(x, y0 - 1, "wood", 0)
+    for y in range(y0, 53):
+        L.put(x1, y + 1, "wall", 1)
+    for x in range(x0 + 1, x1 + 1):
+        L.put(x, 53, "wall", 1)
+
+    def book(x, base, w, h, mat, lean=0):
+        for r in range(h):
+            s = (r * lean) // max(1, h)
+            for i in range(w):
+                lvl = 3
+                if i == 0:
+                    lvl = 1
+                elif i == w - 1:
+                    lvl = 4
+                if r == h - 1:
+                    lvl = 4 if i else 2
+                if r in (h - 3, 3) and 0 < i < w - 1:
+                    lvl = 5
+                L.put(x + i + s, base - r, mat, lvl)
+
+    mats = ["b1", "b2", "b3", "b4", "b5", "b6", "b7"]
+    rows = [(6, 17), (21, 33), (37, 49)]
+    for n, (top, base) in enumerate(rows):
+        x = x0 + 3
+        while x < x1 - 4:
+            if n == 1 and x > x0 + 22 and x < x0 + 26:  # a lying stack
+                for k, mat in enumerate(rnd.sample(mats, 3)):
+                    for i in range(12 - k * 2):
+                        for r in range(2):
+                            L.put(x + i, base - k * 2 - r, mat, 4 if r else (1 if i == 0 else 3))
+                x += 14
+                continue
+            if n == 2 and x > x0 + 26:  # a little plant
+                for i in range(6):
+                    for r in range(4):
+                        L.put(x + i, base - r, "pot", 1 if i == 0 else 4 if i == 5 else 3)
+                for dx, dy, lv in [(1, -5, 3), (3, -6, 4), (4, -8, 3), (2, -8, 4), (0, -7, 2), (5, -6, 3), (3, -10, 4)]:
+                    for i in range(2):
+                        L.put(x + dx + i, base + dy, "plant", lv + (1 if i else 0) - 1)
+                x += 8
+                continue
+            w, h = rnd.choice([2, 3, 3, 4]), rnd.randrange(base - top - 3, base - top + 1)
+            lean = 2 if rnd.random() < 0.1 else 0
+            book(x, base, w, h, rnd.choice(mats), lean)
+            x += w + (lean > 0)
+
+
+LED_FONT = {
+    "E": ["###", "#..", "##.", "#..", "###"],
+    "M": ["#...#", "##.##", "#.#.#", "#...#", "#...#"],
+    "R": ["##.", "#.#", "##.", "#.#", "#.#"],
+    "Ş": [".##", "#..", ".#.", "..#", "##.", ".#."],
+    "N": ["#..#", "##.#", "#.##", "#..#", "#..#"],
+}
+BOARD = (52, 1, 71, 19)  # x, y, w, h of the LED board, frame included
+
+
+def led_letters():
+    """Lit LED positions per letter, on a 2 px pitch inside the board."""
+    bx, by, bw, bh = BOARD
+    letters, col = [], 0
+    for ch in "EMRE ŞEN":
+        if ch == " ":
+            col += 2
+            continue
+        rows = LED_FONT[ch]
+        dots = {(bx + 4 + (col + x) * 2, by + 4 + y * 2) for y, r in enumerate(rows) for x, c in enumerate(r) if c == "#"}
+        letters.append(dots)
+        col += len(rows[0]) + 1
+    return letters
+
+
+def led_board(L):
+    """The board's frame and its unlit LED grid (lit LEDs are a layer of their own)."""
+    bx, by, bw, bh = BOARD
+    for y in range(by, by + bh):
+        for x in range(bx, bx + bw):
+            edge = x in (bx, bx + bw - 1) or y in (by, by + bh - 1)
+            rim = x in (bx + 1, bx + bw - 2) or y in (by + 1, by + bh - 2)
+            if edge:
+                L.put(x, y, "metal", 0)
+            elif rim:
+                L.put(x, y, "metal", 4 if (y == by + 1 or x == bx + 1) else 2)
+            else:
+                lit = (x - bx - 4) % 2 == 0 and (y - by - 4) % 2 == 0 and x < bx + bw - 3 and y < by + bh - 3
+                L.emit(x, y, "#2b1d18" if lit else "#0e0f15")
+    for x in (bx + 10, bx + bw - 11):  # two wires to the ceiling
+        for y in range(0, by):
+            L.put(x, y, "metal", 1)
+
+
+def lamp(L, night):
+    bx, by = 70, DESK_Y + 2
+    for y in range(by - 2, by + 2):  # base
+        for x in range(bx - 7, bx + 8):
+            if ((x - bx) / 7.4) ** 2 + ((y - by + 0.3) / 2.2) ** 2 <= 1:
+                top = y <= by - 1
+                L.put(x, y, "metal", 4 if top and x > bx else 3 if top else 1)
+    for p in outline_of([(x, y) for x in range(bx - 7, bx + 8) for y in range(by - 2, by + 2)
+                         if ((x - bx) / 7.4) ** 2 + ((y - by + 0.3) / 2.2) ** 2 <= 1]):
+        L.put(*p, "metal", 0)
+    joints = [(bx, by - 2), (78, 33), (92, 25)]
+
+    def rod(a, b):
+        n = max(abs(b[0] - a[0]), abs(b[1] - a[1]))
+        for i in range(n + 1):
+            x = round(a[0] + (b[0] - a[0]) * i / n)
+            y = round(a[1] + (b[1] - a[1]) * i / n)
+            L.put(x - 1, y, "metal", 0)
+            L.put(x, y, "metal", 2)
+            L.put(x + 1, y, "metal", 4)
+            L.put(x + 2, y, "metal", 0)
+
+    rod(joints[0], joints[1])
+    rod(joints[1], joints[2])
+    for jx, jy in joints[1:]:
+        for y in range(jy - 2, jy + 3):
+            for x in range(jx - 2, jx + 3):
+                d = (x - jx) ** 2 + (y - jy) ** 2
+                if d <= 4.5:
+                    L.put(x, y, "metal", 0 if d > 2.5 else (4 if x >= jx and y <= jy else 3))
+    # the head: a truncated cone from the back (A) to the opening (B)
+    A, B = (92, 24), (101, 33)
+    ux, uy = B[0] - A[0], B[1] - A[1]
+    ln = math.hypot(ux, uy)
+    ux, uy = ux / ln, uy / ln
+    nx, ny = -uy, ux
+    pts = [(A[0] + nx * 2.2, A[1] + ny * 2.2), (B[0] + nx * 6, B[1] + ny * 6),
+           (B[0] - nx * 6, B[1] - ny * 6), (A[0] - nx * 2.2, A[1] - ny * 2.2)]
+    head = []
+    for y in range(18, 42):
+        for x in range(84, 110):
+            if inside_poly(x + 0.5, y + 0.5, pts):
+                head.append((x, y))
+    for x, y in head:
+        side = ((x + 0.5 - A[0]) * nx + (y + 0.5 - A[1]) * ny)
+        along = ((x + 0.5 - A[0]) * ux + (y + 0.5 - A[1]) * uy) / ln
+        lvl = 3 + (1 if side < -1.5 else 0) + (1 if side < -3.5 else 0) - (1 if side > 2.5 else 0)
+        if along < 0.12:
+            lvl -= 1
+        L.put(x, y, "lamp", max(1, min(5, lvl)))
+    for p in outline_of(head):
+        L.put(*p, "lamp", 0)
+    for t in range(-5, 6):  # the opening
+        x = round(B[0] + nx * t + ux * 0.6)
+        y = round(B[1] + ny * t + uy * 0.6)
+        if night:
+            L.emit(x, y, "#fff4c9" if abs(t) < 4 else "#ffd36b")
+        else:
+            L.put(x, y, "ceramic", 4)
+    return (B[0] + ux * 2, B[1] + uy * 2)
+
+
+MON = (110, 20, 46, 32)  # x, y, w, h of the monitor body
+
+
+def monitor(L):
+    x0, y0, w, h = MON
+    for y in range(y0, y0 + h):
+        for x in range(x0, x0 + w):
+            edge = x in (x0, x0 + w - 1) or y in (y0, y0 + h - 1)
+            lvl = 2
+            if y == y0 + 1 or x == x0 + 1:
+                lvl = 3
+            if x == x0 + w - 2:
+                lvl = 1
+            if y >= y0 + h - 5:
+                lvl = 2 if y < y0 + h - 2 else 1
+            L.put(x, y, "metal", 0 if edge else lvl)
+    L.emit(x0 + w - 5, y0 + h - 3, "#6fe0ff")
+    cx = x0 + w // 2
+    for y in range(y0 + h, DESK_Y + 1):
+        for x in range(cx - 3, cx + 3):
+            L.put(x, y, "metal", 0 if x in (cx - 3, cx + 2) else (3 if x < cx else 2))
+    for y in range(DESK_Y, DESK_Y + 3):
+        for x in range(cx - 10, cx + 10):
+            if ((x - cx + 0.5) / 10) ** 2 + ((y - DESK_Y - 1) / 1.8) ** 2 <= 1:
+                L.put(x, y, "metal", 4 if y == DESK_Y else 3 if y == DESK_Y + 1 else 1)
+    return (x0 + 3, y0 + 3, w - 6, h - 9)
+
+
+def screen(theme):
+    """The screen's code: line numbers, syntax-coloured tokens and a cursor."""
+    sx, sy, sw, sh = 113, 23, 40, 23
+    E = Layer()
+    for y in range(sy, sy + sh):
+        for x in range(sx, sx + sw):
+            E.emit(x, y, "#121626" if y % 2 else "#0f1322")
+    for x in range(sx, sx + 5):
+        for y in range(sy, sy + sh):
+            E.emit(x, y, "#161b2e")
+    lines = [
+        [(0, "#ff7b72", 5), (1, "#d2a8ff", 7), (1, "#e6edf3", 3)],
+        [(2, "#79c0ff", 4), (1, "#e6edf3", 2), (1, "#ffa657", 9)],
+        [(2, "#ff7b72", 3), (1, "#7ee787", 12)],
+        [(2, "#79c0ff", 6), (1, "#e6edf3", 1), (1, "#d2a8ff", 5), (1, "#e6edf3", 2)],
+        [(0, "#e6edf3", 1)],
+        [(0, "#8b949e", 14)],
+        [(0, "#ff7b72", 5), (1, "#79c0ff", 8)],
+    ]
+    cursor_at = None
+    for i, toks in enumerate(lines):
+        y = sy + 2 + i * 3
+        E.emit(sx + 1, y, "#484f58")
+        E.emit(sx + 2, y, "#484f58")
+        x = sx + 7
+        for indent, color, n in toks:
+            x += indent * 2 if toks.index((indent, color, n)) == 0 else 1
+            for k in range(n):
+                E.emit(x + k, y, color)
+            x += n
+        cursor_at = (x + 1, y)
+    cur = Layer()
+    cur.emit(cursor_at[0], cursor_at[1], "#e6edf3")
+    cur.emit(cursor_at[0] + 1, cursor_at[1], "#e6edf3")
+    cur.emit(cursor_at[0], cursor_at[1] - 1, "#e6edf3")
+    cur.emit(cursor_at[0] + 1, cursor_at[1] - 1, "#e6edf3")
+    return E, cur
+
+
+def keyboard(L):
+    x0, x1 = 114, 152
+    for x in range(x0, x1):
+        L.put(x, DESK_Y + 1, "plastic", 0 if x in (x0, x1 - 1) else 1)
+        L.put(x, DESK_Y + 2, "plastic", 0 if x in (x0, x1 - 1) else (4 if x % 2 else 3))
+        L.put(x, DESK_Y + 3, "plastic", 0 if x in (x0, x1 - 1) else (4 if (x + 1) % 2 else 3))
+        L.put(x, DESK_Y + 4, "plastic", 1)
+    for x in range(157, 161):
+        L.put(x, DESK_Y + 2, "plastic", 0 if x in (157, 160) else 4)
+        L.put(x, DESK_Y + 3, "plastic", 0 if x in (157, 160) else 3)
+        L.put(x, DESK_Y + 4, "plastic", 1)
+
+
+def mug(L):
+    x0, top, bottom = 166, 46, DESK_Y + 2
+    for y in range(top, bottom):
+        for i, x in enumerate(range(x0, x0 + 8)):
+            lvl = [1, 2, 3, 4, 4, 3, 3, 2][i]
+            if y == top:
+                lvl = 5
+            if y in (top + 4, top + 5):
+                L.put(x, y, "lamp", lvl)
+                continue
+            L.put(x, y, "ceramic", lvl)
+    for x in range(x0 + 1, x0 + 7):
+        L.put(x, top + 1, "coffee", 2 if x < x0 + 5 else 3)
+    ring = outline_of([(x, y) for x in range(x0, x0 + 8) for y in range(top, bottom)])
+    for p in ring:
+        L.put(*p, "ceramic", 0)
+    for y in range(top + 2, top + 8):
+        L.put(x0 + 9 + (1 if top + 3 <= y <= top + 6 else 0), y, "ceramic", 0)
+    for y in range(top + 3, top + 7):
+        L.put(x0 + 9, y, "ceramic", 3)
+    L.put(x0 + 8, top + 2, "ceramic", 0)
+    L.put(x0 + 8, top + 7, "ceramic", 0)
+
+
+def clock(L, night):
+    cx, cy, r = 176, 17, 7
+    pts = [(x, y) for x in range(cx - r - 1, cx + r + 2) for y in range(cy - r - 1, cy + r + 2)
+           if (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r]
+    for x, y in pts:
+        d = math.hypot(x + 0.5 - cx, y + 0.5 - cy)
+        if d > r - 1.2:
+            L.put(x, y, "wood", 4 if (x > cx and y < cy) else 2)
+        else:
+            L.put(x, y, "cream", 4 if (x - cx) + (cy - y) > 2 else 3)
+    for p in outline_of(pts):
+        L.put(*p, "wood", 0)
+    for dx, dy in [(0, -5), (5, 0), (0, 4), (-5, 0)]:
+        L.put(cx + dx, cy + dy, "metal", 1)
+    hour, minute = (23, 40) if night else (14, 5)
+    for length, ang in [(3, (hour % 12 + minute / 60) / 12), (5, minute / 60)]:
+        a = ang * 2 * math.pi
+        for i in range(length + 1):
+            L.put(round(cx + math.sin(a) * i), round(cy - math.cos(a) * i), "metal", 0)
+    L.put(cx, cy, "lamp", 2)
+
+
+WIN = (196, 5, 56, 40)  # frame x, y, w, h
+
+
+def window(L):
+    x0, y0, w, h = WIN
+    gx0, gy0, gx1, gy1 = x0 + 4, y0 + 4, x0 + w - 4, y0 + h - 4
+    for y in range(y0, y0 + h):
+        for x in range(x0, x0 + w):
+            if gx0 <= x < gx1 and gy0 <= y < gy1:
+                continue
+            outer = x in (x0, x0 + w - 1) or y in (y0, y0 + h - 1)
+            inner = x in (gx0 - 1, gx1) or y in (gy0 - 1, gy1)
+            lvl = 0 if outer else (1 if inner and (y == gy0 - 1 or x == gx0 - 1) else 4 if inner else 3)
+            if y == y0 + 1 and not outer:
+                lvl = 4
+            L.put(x, y, "wood", lvl)
+    mx, my = (gx0 + gx1) // 2, (gy0 + gy1) // 2
+    for y in range(gy0, gy1):
+        L.put(mx - 1, y, "wood", 2)
+        L.put(mx, y, "wood", 4)
+    for x in range(gx0, gx1):
+        L.put(x, my - 1, "wood", 4)
+        L.put(x, my, "wood", 2)
+    for x in range(x0 - 4, x0 + w + 4):  # sill
+        L.put(x, y0 + h, "wood", 5)
+        L.put(x, y0 + h + 1, "wood", 3)
+        L.put(x, y0 + h + 2, "wood", 1)
+        L.put(x, y0 + h + 3, "wall", 1)
+    for x in range(x0 - 12, x0 + w + 6):  # rod
+        L.put(x, y0 - 3, "metal", 3)
+        L.put(x, y0 - 2, "metal", 1)
+    for y in range(y0 - 3, y0 + h + 6):  # curtain, tied at two thirds
+        tie = y0 + 26
+        for i in range(12):
+            x = x0 - 10 + i
+            pinch = 3 if abs(y - tie) <= 1 else (2 if abs(y - tie) <= 4 else 0)
+            if i < pinch or i >= 12 - pinch // 2:
+                continue
+            fold = [2, 3, 4, 3, 2, 3, 4, 4, 3, 2, 3, 2][i]
+            L.put(x, y, "fabric", fold if y < y0 + h + 5 else 1)
+        if abs(y - tie) <= 1:
+            for x in range(x0 - 8, x0 + 2):
+                L.put(x, y, "brass", 4 if y == tie - 1 else 2)
+    return gx0, gy0, gx1, gy1
+
+
+def glass_test():
+    x0, y0, w, h = WIN
+    return lambda x, y: x0 + 4 <= x < x0 + w - 4 and y0 + 4 <= y < y0 + h - 4
+
+
+def plant(L):
+    px = 251
+    for y in range(DESK_Y - 8, DESK_Y + 2):
+        k = (y - (DESK_Y - 8)) // 4
+        for x in range(px + k // 2, px + 13 - k // 2):
+            i = x - px
+            lvl = 2 if i < 3 else 4 if i > 9 else 3
+            if y == DESK_Y - 8:
+                lvl = 4
+            L.put(x, y, "pot", lvl)
+    for y in range(DESK_Y - 8, DESK_Y + 2):
+        L.put(px - 1 + (y - DESK_Y + 8) // 8, y, "pot", 0)
+    leaves = [(256, 38, 3.2), (251, 41, 2.6), (262, 40, 3.0), (258, 32, 2.8), (249, 35, 2.2),
+              (265, 34, 2.6), (254, 28, 2.2), (262, 27, 2.0)]
+    for cx, cy, r in leaves:
+        pts = [(x, y) for x in range(int(cx - r - 1), int(cx + r + 2)) for y in range(int(cy - r - 1), int(cy + r + 2))
+               if ((x + 0.5 - cx) / r) ** 2 + ((y + 0.5 - cy) / (r * 0.8)) ** 2 <= 1]
+        for x, y in pts:
+            nxv, nyv = (x + 0.5 - cx) / r, (y + 0.5 - cy) / r
+            lvl = 3 + (1 if nxv > 0.1 else 0) + (1 if nyv < -0.4 and nxv > 0 else 0) - (1 if nyv > 0.4 else 0)
+            L.put(x, y, "plant", lvl)
+        for p in outline_of(pts):
+            if p not in L.cells or L.cells[p][0] != "plant":
+                L.put(*p, "plant", 0)
+    for y in range(40, DESK_Y - 8):
+        L.put(256, y, "plant", 1)
+
+
+def chair(L):
+    cx = 134
+    pts = []
+    for y in range(66, 79):
+        half = 15 if 67 < y < 77 else 13
+        for x in range(cx - half, cx + half):
+            pts.append((x, y))
+    for x, y in pts:
+        lvl = 3
+        if x < cx - 11:
+            lvl = 2
+        if x > cx + 10:
+            lvl = 4
+        if y == 67:
+            lvl = 4
+        if (x - cx) % 6 == 0 and 68 < y < 76:
+            lvl = 2
+        L.put(x, y, "chair", lvl)
+    for p in outline_of(pts):
+        L.put(*p, "chair", 0)
+    for y in range(80, H - 2):
+        L.put(cx - 1, y, "metal", 2)
+        L.put(cx, y, "metal", 4)
+    for x in range(cx - 12, cx + 12):
+        L.put(x, H - 2, "metal", 1 if abs(x - cx) > 2 else 3)
+    for wx in (cx - 12, cx - 1, cx + 10):
+        L.put(wx, H - 1, "metal", 0)
+        L.put(wx + 1, H - 1, "metal", 0)
+
+
+def cast_shadows(L, theme, lamp_x):
+    """Darken wall pixels that an object hides from the light."""
+    solid = {p for p, (m, _) in L.cells.items() if m not in ("wall", "E") and p[1] < DESK_Y}
+    for (x, y), (m, lvl) in list(L.cells.items()):
+        if m != "wall" or y >= DESK_Y:
+            continue
+        if theme == "light":
+            src = (x + 3, y - 2)
+        else:
+            src = (x - 2, y - 1) if x > lamp_x else (x + 2, y - 1)
+        if src in solid:
+            L.cells[(x, y)] = ("wall", lvl - 1)
+
+
+# ---------------------------------------------------------------- outside
+
+
+def outside(theme, rnd):
+    x0, y0, w, h = WIN
+    gx0, gy0, gx1, gy1 = x0 + 4, y0 + 4, x0 + w - 4, y0 + h - 4
+    O = Layer()
+    night = theme == "dark"
+    for y in range(H):
+        t = max(0, min(1, (y - gy0) / (gy1 - gy0)))
+        for x in range(W):
+            c = mix("#0b0d26", "#24215a", t) if night else mix("#6fc0f0", "#cdeefc", t)
+            O.emit(x, y, c)
+    if night:
+        for y in range(9, 17):
+            for x in range(206, 214):
+                if (x - 209.5) ** 2 + (y - 12.5) ** 2 <= 9 and (x - 211) ** 2 + (y - 11.5) ** 2 > 6:
+                    O.emit(x, y, "#fff3c4")
+    lights = []
+    far, near = ("#1a1f42", "#141834") if night else ("#a9c2d6", "#86a3bb")
+    for tone, base, hmin, hmax, wmin in ((far, gy1 - 6, 6, 12, 4), (near, gy1, 4, 10, 5)):
+        x = gx0 - 2
+        while x < gx1 + 2:
+            bw, bh = rnd.randrange(wmin, wmin + 5), rnd.randrange(hmin, hmax)
+            for yy in range(base - bh, gy1 + 2):
+                for xx in range(x, x + bw):
+                    O.emit(xx, yy, tone)
+                    if tone == near and night and (xx - x) % 2 == 1 and (yy - (base - bh)) % 3 == 1 and rnd.random() < 0.35:
+                        lights.append((xx, yy))
+            x += bw + rnd.choice([0, 0, 1])
+    for xx, yy in lights:
+        O.emit(xx, yy, "#ffd27a")
+    return O, lights
+
+
+# ---------------------------------------------------------------- borrowed objects
+
+TAKE = [  # (box, the materials of ours that the borrowed pixels may replace)
+    ((0, 0, 51, 57), {"wood", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "pot", "plant"}),  # bookshelf
+    ((58, 14, 110, 59), {"metal", "lamp", "ceramic"}),  # lamp
+    ((238, 20, 268, 60), {"plant", "pot"}),  # plant
+]
+
+
+def _dist(a, b):
+    return sum((p - q) ** 2 for p, q in zip(rgb(a), rgb(b))) ** 0.5
+
+
+def night_rgb(c, adj):
+    """A borrowed day colour under the night light, by light level."""
+    mood = scale(mix(c, "#1e2448", 0.5), 0.72)
+    warm = scale(mix(c, "#ffb066", 0.3), 0.96)
+    if adj <= 0:
+        return scale(mood, 1 + 0.12 * adj)
+    return mix(mood, warm, 0.55) if adj == 1 else warm
+
+
+def borrow(room, R, theme, light):
+    from PIL import Image
+
+    im = Image.open(BORROWED).convert("RGB")
+    px = lambda x, y: "#%02x%02x%02x" % im.getpixel((x, y))  # noqa: E731
+    wall_like = {px(x, y) for x in range(120, 160) for y in range(2, 14)} | \
+                {px(x, y) for x in range(60, 100) for y in range(40, 52)}
+    desk_like = {px(x, y) for x in range(176, 236) for y in range(DESK_Y, DESK_Y + 6)}
+    bare = Layer()
+    wall(bare, glass_test())
+    bare_wall = render(bare, theme, light)
+    for (x0, y0, x1, y1), mats in TAKE:
+        for y in range(y0, min(y1, H)):
+            for x in range(x0, min(x1, W)):
+                m = R.cells.get((x, y), ("wall", 0))[0]
+                if m == "E" or (m not in mats and m != "wall" and not (m == "wood" and y >= DESK_Y)):
+                    continue
+                c = px(x, y)
+                if min(_dist(c, s) for s in wall_like) < 0.07:
+                    if m == "wall":
+                        room.set(x, y, bare_wall.get(x, y))
+                    continue
+                if y >= DESK_Y and min(_dist(c, s) for s in desk_like) < 0.09:
+                    continue
+                if theme == "dark":
+                    b = ((BAYER[y % 4][x % 4] + 0.5) / 16 - 0.5) * 0.4
+                    c = night_rgb(c, math.floor(light(x, y) + 0.5 + b))
+                room.set(x, y, c)
+
+
+# ---------------------------------------------------------------- the scene
+
+
+def scene(theme, board=True):
+    rnd = random.Random(11)
+    night = theme == "dark"
+    glass = glass_test()
+    R = Layer()
+    wall(R, glass)
+    shelf(R, rnd)
+    clock(R, night)
+    window(R)
+    desk(R, rnd)
+    head = lamp(R, night)
+    monitor(R)
+    keyboard(R)
+    mug(R)
+    plant(R)
+    chair(R)
+    if board:
+        led_board(R)
+    cast_shadows(R, theme, head[0])
+    bx, by, bw, bh = BOARD
+
+    if night:
+        lx, ly = head
+        mx, my = 133, 34
+
+        def light(x, y):
+            v = 0.0
+            d = math.hypot(x - lx, (y - ly) * (0.8 if y > ly else 1.6))
+            v += 2.4 * max(0, 1 - d / 46) ** 1.4
+            if DESK_Y <= y <= DESK_Y + 6:
+                v += 1.2 * max(0, 1 - abs(x - lx - 4) / 30)
+            v += 1.1 * max(0, 1 - math.hypot(x - mx, y - my) / 34)
+            if board:
+                dx = max(bx - x, 0, x - (bx + bw))
+                dy = max(by - y, 0, y - (by + bh))
+                v += 1.0 * max(0, 1 - math.hypot(dx, dy) / 8)
+            return v - 0.15
+    else:
+        x0, y0, w, h = WIN
+
+        def light(x, y):
+            v = 0.0
+            # the window's light on the wall, cut by the crossbars
+            u, vv = x + (y - 20) * 0.9 - 150, y - 22
+            if 0 <= u < 40 and 0 <= vv < 32 and not (18 <= u < 21 or 14 <= vv < 16):
+                v += 1.0
+            return v
+
+    room = render(R, theme, light)
+    if os.path.exists(BORROWED):
+        borrow(room, R, theme, light)
+    O, lights = outside(theme, rnd)
+    layers = [("outside", render(O, theme, lambda x, y: 0))]
+
+    if night:
+        for n in range(3):
+            st = Layer()
+            for _ in range(5):
+                x, y = rnd.randrange(201, 247), rnd.randrange(10, 22)
+                st.emit(x, y, rnd.choice(["#ffffff", "#fff3b0", "#b9c7ff"]))
+            layers.append((f"stars{n + 1}@twinkle{n + 1}", render(st, theme, lambda x, y: 0)))
+        tw = Layer()
+        for xx, yy in lights[::3]:
+            tw.emit(xx, yy, "#141834")
+        layers.append(("city-lights@flicker", render(tw, theme, lambda x, y: 0)))
+    else:
+        cl = Layer()
+        for cx in range(10, W, 46):
+            cy = 15 + (cx // 46) % 3 * 3
+            for dx, dy, r in [(-4, 1, 3), (0, -1, 4), (4, 1, 3)]:
+                for y in range(int(cy + dy - r), int(cy + dy + r + 1)):
+                    for x in range(int(cx + dx - r), int(cx + dx + r + 1)):
+                        if (x - cx - dx) ** 2 + (y - cy - dy) ** 2 <= r * r and y <= cy + 2:
+                            cl.emit(x, y, "#ffffff" if y < cy + 2 else "#dceefa")
+        layers.append(("clouds@drift", render(cl, theme, lambda x, y: 0)))
+
+    gl = Layer()  # reflections on the glass
+    x0, y0, w, h = WIN
+    for i in range(7):
+        for (sx, sy) in [(x0 + 8, y0 + 18), (x0 + 34, y0 + 32)]:
+            gl.emit(sx + i, sy - i, "#e9f6ff" if not night else "#2d3468")
+            if i < 5:
+                gl.emit(sx + i + 2, sy - i, "#e9f6ff" if not night else "#2d3468")
+    layers.append(("glass", render(gl, theme, lambda x, y: 0)))
+    layers.append(("room", room))
+
+    E, cur = screen(theme)
+    layers.append(("screen", render(E, theme, lambda x, y: 0)))
+    layers.append(("cursor@cursor", render(cur, theme, lambda x, y: 0)))
+
+    if board:
+        lit, glow = ("#ffc54d", "#3a2414") if night else ("#ffad33", "#2e1c14")
+        letters = led_letters()
+        for i, dots in enumerate(letters):
+            le = Layer()
+            for x, y in dots:
+                for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                    if (x + dx, y + dy) not in dots:
+                        le.emit(x + dx, y + dy, glow)
+            for p in dots:
+                le.emit(*p, lit)
+            layers.append((f"led{i + 1}@seq{4 + i * 4}-100-10s", render(le, theme, lambda x, y: 0)))
+        every = set().union(*letters)
+        for n, window_ in enumerate(["seq50-53-10sh", "seq56-59-10sh"]):
+            off = Layer()
+            for x, y in every:
+                for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                    if (x + dx, y + dy) not in every:
+                        off.emit(x + dx, y + dy, "#0e0f15")
+            for p in every:
+                off.emit(*p, "#2b1d18")
+            layers.append((f"led-off{n + 1}@{window_}", render(off, theme, lambda x, y: 0)))
+
+    for i, phase in enumerate(["seq0-33-2s", "seq33-66-2sh", "seq66-100-2sh"]):
+        st = Layer()
+        for k in range(4):
+            y = 43 - k * 3
+            x = 169 + [0, 1, 0, -1][(k + i) % 4]
+            st.emit(x, y, "#ffffff" if not night else "#59608a")
+            st.emit(x + 1, y - 1, "#ffffff" if not night else "#59608a")
+        layers.append((f"steam{i + 1}@{phase}", render(st, theme, lambda x, y: 0)))
+    return W, H, layers

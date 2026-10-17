@@ -1,7 +1,8 @@
-"""Builds assets/*.svg from art/*.aseprite.
+"""Builds assets/*.svg from art/*.aseprite (the banner at 3x, the rest at 2x).
 
     python3 tools/build.py            # every scene
     python3 tools/build.py --png DIR  # also write 2x PNG stills to DIR
+    python3 tools/build.py --art DIR --out DIR
 
 Layers are read bottom to top. Consecutive plain layers are flattened into
 one; a layer whose name has '@anim' becomes its own animated group (see ANIM
@@ -22,7 +23,7 @@ from pixel import Canvas, svg_paths  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ART = os.path.join(ROOT, "art")
 OUT = os.path.join(ROOT, "assets")
-SCALE = 2
+SCALE = {"banner": 3}  # by scene prefix; everything else is 2x
 ASEPRITE = os.environ.get(
     "ASEPRITE",
     os.path.expanduser(
@@ -48,9 +49,22 @@ LOAD_STEPS = 10
 
 
 def anim_css(name, width):
-    if name == "drift":
-        return (f"animation:drift 150s steps({width}) infinite",
+    m = re.fullmatch(r"drift(\d*)", name)
+    if m:
+        secs = m.group(1) or "150"
+        return (f"animation:drift {secs}s steps({width}) infinite",
                 f"@keyframes drift{{to{{transform:translateX(-{width}px)}}}}")
+    m = re.fullmatch(r"seq(\d+)-(\d+)-(\d+(?:\.\d+)?)s(h?)", name)
+    if m:
+        a, b, period, hidden = int(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
+        key = f"seq{a}_{b}"
+        frames = f"0%{{opacity:{1 if a == 0 else 0}}}"
+        if a:
+            frames += f"{a}%{{opacity:1}}"
+        if b < 100:
+            frames += f"{b}%{{opacity:0}}"
+        base = "opacity:0;" if hidden else ""
+        return (f"{base}animation:{key} {period}s steps(1,end) infinite", f"@keyframes {key}{{{frames}}}")
     m = re.fullmatch(r"load(\d+)", name)
     if m:
         i = int(m.group(1))
@@ -103,7 +117,7 @@ def read_aseprite(path):
     return layers
 
 
-def to_svg(layers, label):
+def to_svg(layers, label, scale):
     w, h = layers[0][1].w, layers[0][1].h
     css, keyframes, body = [], [], []
     flat = None
@@ -129,7 +143,7 @@ def to_svg(layers, label):
         css.append(f".{cls}{{{style}}}")
         if frames and frames not in keyframes:
             keyframes.append(frames)
-        if anim == "drift":
+        if anim.startswith("drift"):
             body.append(f'<g class="{cls}"><g id="d{i}">{svg_paths(cv)}</g>'
                         f'<use href="#d{i}" xlink:href="#d{i}" x="{w}"/></g>')
         else:
@@ -138,14 +152,14 @@ def to_svg(layers, label):
     style = "".join(css + keyframes) + "@media (prefers-reduced-motion:reduce){*{animation:none!important}}"
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
-        f'width="{w * SCALE}" height="{h * SCALE}" viewBox="0 0 {w} {h}" '
+        f'width="{w * scale}" height="{h * scale}" viewBox="0 0 {w} {h}" '
         f'shape-rendering="crispEdges" role="img" aria-label="{label}">'
         f"<title>{label}</title><style>{style}</style>{''.join(body)}</svg>\n"
     )
 
 
 LABELS = {
-    "banner": "Emre Şen: I build tools for learning. A pixel landscape with Vickie the mouse and the Hazne arch.",
+    "banner": "A pixel-art desk by a window: a bookshelf, a desk lamp, code on the monitor and an LED sign that spells Emre Şen.",
     "vickie": "Vickie: learn coding and AI by playing. Live on iOS and Android, in English and Turkish.",
     "hazne": "Hazne: a vault for reading and learning. Free for macOS, Windows and Linux, in English and Turkish.",
     "next": "Next world loading.",
@@ -158,30 +172,34 @@ def still(layers):
     cv = Canvas(w, h)
     for name, layer in layers:
         anim = name.split("@", 1)[1] if "@" in name else None
-        if anim in ("blink", "flicker"):
+        if anim in ("blink", "flicker") or (anim and anim.startswith("seq") and anim.endswith("h")):
             continue
         cv.blit(layer, 0, 0)
     return cv
 
 
 def main():
-    png_dir = None
-    if "--png" in sys.argv:
-        png_dir = sys.argv[sys.argv.index("--png") + 1]
+    def arg(flag, default):
+        return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else default
+
+    png_dir = arg("--png", None)
+    art, out_dir = arg("--art", ART), arg("--out", OUT)
+    if png_dir:
         os.makedirs(png_dir, exist_ok=True)
-    os.makedirs(OUT, exist_ok=True)
-    for path in sorted(glob.glob(os.path.join(ART, "*.aseprite"))):
+    os.makedirs(out_dir, exist_ok=True)
+    for path in sorted(glob.glob(os.path.join(art, "*.aseprite"))):
         name = os.path.splitext(os.path.basename(path))[0]
         layers = read_aseprite(path)
-        label = LABELS.get(name.rsplit("-", 1)[0], name)
-        svg = to_svg(layers, label)
-        out = os.path.join(OUT, name + ".svg")
+        kind = name.rsplit("-", 1)[0]
+        scale = SCALE.get(kind, 2)
+        svg = to_svg(layers, LABELS.get(kind, name), scale)
+        out = os.path.join(out_dir, name + ".svg")
         with open(out, "w") as f:
             f.write(svg)
-        print(f"built assets/{name}.svg  {len(svg) / 1024:.0f} KB")
+        print(f"built {os.path.relpath(out, ROOT)}  {len(svg) / 1024:.0f} KB")
         if png_dir:
             im = still(layers).to_image()
-            im.resize((im.width * SCALE, im.height * SCALE), 0).save(os.path.join(png_dir, name + ".png"))
+            im.resize((im.width * scale, im.height * scale), 0).save(os.path.join(png_dir, name + ".png"))
 
 
 if __name__ == "__main__":
