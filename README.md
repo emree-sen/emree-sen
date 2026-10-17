@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-Hi, I'm Emre, a full-stack developer. I build tools for learning, and I draw a lot of pixels along the way.
+Hi, I'm Emre, a full-stack developer. I build tools for learning.
 
 <p>
   <a href="https://vickie.app/en/">
