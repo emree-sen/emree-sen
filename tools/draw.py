@@ -32,10 +32,11 @@ INK = "#3d3028"  # Vickie's outline brown
 CREAM = "#f4efe6"  # Hazne's paper
 BURGUNDY = "#8b3a3a"  # Hazne's mark
 
-def load_vickie():
+def load_vickie_icon():
+    """Vickie's app icon, pixelled to 48x48 (PixelLab image-to-pixelart, cleaned by hand)."""
     from PIL import Image
 
-    return Canvas.from_image(Image.open(os.path.join(ART, "vickie64.png")))
+    return Canvas.from_image(Image.open(os.path.join(ART, "vickie-icon.png")))
 
 
 def hazne_arch(R, T, leg, base_extra, inside=None, outline_c="#4a1d1d", mono=False):
@@ -207,7 +208,7 @@ def project_panel(theme, name):
     art = Canvas(PW + 2, H + 2)
     tx0, ty0, ts = 8, 8, 50
     if name == "vickie":
-        tile_bg, tile_edge = "#fbbf24", INK
+        tile_bg, tile_edge = "#7047f5", INK
     else:
         tile_bg, tile_edge = CREAM, "#c9b9a0" if theme == "light" else "#6b5a4d"
     for y in range(ty0, ty0 + ts):
@@ -217,12 +218,7 @@ def project_panel(theme, name):
                 continue
             art.set(x, y, tile_edge if edge else tile_bg)
     if name == "vickie":
-        sprite = load_vickie()
-        for y in range(ts - 2):
-            for x in range(ts - 2):
-                c = sprite.get(x + 9, y - 2)
-                if c:
-                    art.set(tx0 + 1 + x, ty0 + 1 + y, c)
+        art.blit(load_vickie_icon(), tx0 + 1, ty0 + 1)
     else:
         mark = hazne_arch(15, 4, 14, 3, mono=True)
         art.blit(mark, tx0 + (ts - mark.w) // 2, ty0 + (ts - mark.h) // 2 + 1)
