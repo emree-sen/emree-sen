@@ -289,6 +289,8 @@ SCENES = {
     "hazne-dark": lambda: project_panel("dark", "hazne"),
     "next-light": lambda: next_panel("light"),
     "next-dark": lambda: next_panel("dark"),
+    "newyear-light": lambda: room.scene("light", newyear=True),
+    "newyear-dark": lambda: room.scene("dark", newyear=True),
 }
 
 # ---------------------------------------------------------------- output

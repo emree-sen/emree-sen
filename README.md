@@ -1,7 +1,7 @@
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
-    <img src="assets/banner-light.svg" width="804" alt="A pixel-art desk by a window: a bookshelf, a desk lamp, code on the monitor and an LED sign that spells Emre Şen.">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/newyear-dark.svg">
+    <img src="assets/newyear-light.svg" width="804" alt="A pixel-art desk by a window on New Year's Eve: snow outside, fireworks by night, a little tree, string lights and an LED sign that spells Emre Şen, then 2027.">
   </picture>
 </p>
 

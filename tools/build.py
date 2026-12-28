@@ -23,7 +23,7 @@ from pixel import Canvas, svg_paths  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ART = os.path.join(ROOT, "art")
 OUT = os.path.join(ROOT, "assets")
-SCALE = {"banner": 3}  # by scene prefix; everything else is 2x
+SCALE = {"banner": 3, "newyear": 3}  # by scene prefix; everything else is 2x
 ASEPRITE = os.environ.get(
     "ASEPRITE",
     os.path.expanduser(
@@ -48,7 +48,12 @@ ANIM = {
 LOAD_STEPS = 10
 
 
-def anim_css(name, width):
+def anim_css(name, width, height=0):
+    m = re.fullmatch(r"fall(\d*)", name)
+    if m:
+        secs = m.group(1) or "20"
+        return (f"animation:fall {secs}s steps({height}) infinite",
+                f"@keyframes fall{{to{{transform:translateY({height}px)}}}}")
     m = re.fullmatch(r"drift(\d*)", name)
     if m:
         secs = m.group(1) or "150"
@@ -138,7 +143,7 @@ def to_svg(layers, label, scale):
             flat.blit(cv, 0, 0)
             continue
         flush()
-        style, frames = anim_css(anim, w)
+        style, frames = anim_css(anim, w, h)
         cls = f"a{i}"
         css.append(f".{cls}{{{style}}}")
         if frames and frames not in keyframes:
@@ -146,6 +151,9 @@ def to_svg(layers, label, scale):
         if anim.startswith("drift"):
             body.append(f'<g class="{cls}"><g id="d{i}">{svg_paths(cv)}</g>'
                         f'<use href="#d{i}" xlink:href="#d{i}" x="{w}"/></g>')
+        elif anim.startswith("fall"):
+            body.append(f'<g class="{cls}"><g id="d{i}">{svg_paths(cv)}</g>'
+                        f'<use href="#d{i}" xlink:href="#d{i}" y="-{h}"/></g>')
         else:
             body.append(f'<g class="{cls}">{svg_paths(cv)}</g>')
     flush()
@@ -163,6 +171,8 @@ LABELS = {
     "vickie": "Vickie: learn coding and AI by playing. Live on iOS and Android, in English and Turkish.",
     "hazne": "Hazne: a vault for reading and learning. Free for macOS, Windows and Linux, in English and Turkish.",
     "next": "Next world loading.",
+    "newyear": "A pixel-art desk by a window on New Year's Eve: snow outside, fireworks by night, a little tree, "
+               "string lights and an LED sign that spells Emre Şen, then 2027.",
 }
 
 

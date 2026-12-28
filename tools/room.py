@@ -81,7 +81,7 @@ MATERIALS = {
     "ceramic": "#d9dde8", "fabric": "#d9902a", "brass": "#d4a73a", "coffee": "#6a3e26",
     "cream": "#efe4cf", "chair": "#3d6f7d",
     "b1": "#b8463e", "b2": "#3f63a8", "b3": "#4f8a57", "b4": "#d4a03a", "b5": "#7253a0",
-    "b6": "#d9cbb0", "b7": "#3a8f99",
+    "b6": "#d9cbb0", "b7": "#3a8f99", "pine": "#2f7d4c",
 }
 RAMPS = {
     "light": {m: day_ramp(c) for m, c in MATERIALS.items()},
@@ -280,15 +280,19 @@ LED_FONT = {
     "R": ["##.", "#.#", "##.", "#.#", "#.#"],
     "Ş": [".##", "#..", ".#.", "..#", "##.", ".#."],
     "N": ["#..#", "##.#", "#.##", "#..#", "#..#"],
+    "2": [".##.", "#..#", "..#.", ".#..", "####"],
+    "0": [".##.", "#..#", "#..#", "#..#", ".##."],
+    "7": ["####", "...#", "..#.", ".#..", ".#.."],
+    "*": ["...", ".#.", "###", ".#.", "..."],
 }
 BOARD = (52, 1, 71, 19)  # x, y, w, h of the LED board, frame included
 
 
-def led_letters():
+def led_letters(words="EMRE ŞEN", col=0):
     """Lit LED positions per letter, on a 2 px pitch inside the board."""
     bx, by, bw, bh = BOARD
-    letters, col = [], 0
-    for ch in "EMRE ŞEN":
+    letters = []
+    for ch in words:
         if ch == " ":
             col += 2
             continue
@@ -484,7 +488,7 @@ def mug(L):
     L.put(x0 + 8, top + 7, "ceramic", 0)
 
 
-def clock(L, night):
+def clock(L, night, newyear=False):
     cx, cy, r = 176, 17, 7
     pts = [(x, y) for x in range(cx - r - 1, cx + r + 2) for y in range(cy - r - 1, cy + r + 2)
            if (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r]
@@ -498,7 +502,7 @@ def clock(L, night):
         L.put(*p, "wood", 0)
     for dx, dy in [(0, -5), (5, 0), (0, 4), (-5, 0)]:
         L.put(cx + dx, cy + dy, "metal", 1)
-    hour, minute = (23, 40) if night else (14, 5)
+    hour, minute = ((23, 58) if newyear else (23, 40)) if night else (14, 5)
     for length, ang in [(3, (hour % 12 + minute / 60) / 12), (5, minute / 60)]:
         a = ang * 2 * math.pi
         for i in range(length + 1):
@@ -716,17 +720,314 @@ def borrow(room, R, theme, light):
                 room.set(x, y, c)
 
 
+# ---------------------------------------------------------------- new year
+#
+# scene(theme, newyear=True) adds these to the same room: a little tree and
+# two presents on the desk, string lights over the shelf and along the
+# ceiling, snow outside (on the roofs, on the ledge and falling), fireworks
+# over the city by night, the clock at two to midnight and the LED board
+# taking turns between the name and the year. A separate Random keeps the
+# rest of the scene identical to the plain banner.
+
+YEAR = "* 2027 *"
+TREE_C = 186  # the tree's axis runs between x = 185 and 186
+BULBS = ["#ff4d4d", "#ffd23f", "#4ee06a", "#4db8ff", "#ff7ad9"]
+GARLAND = [((6, 4), (20, 4), 4), ((20, 4), (34, 4), 4), ((34, 4), (47, 4), 4),
+           ((123, 3), (144, 3), 5), ((144, 3), (165, 3), 5), ((165, 3), (184, 3), 4)]
+
+
+def tree(L, rnd):
+    """A small potted pine with baubles; returns the points of its needles."""
+    c, top_y = TREE_C, 27
+    base = DESK_Y + 2
+    for y in range(base - 6, base):  # the pot
+        k = y - (base - 6)
+        inset = 1 if k >= 4 else 0
+        for x in range(c - 4 + inset, c + 4 - inset):
+            i = x - (c - 4)
+            L.put(x, y, "pot", 5 if k == 0 else 2 if i < 2 else 4 if i > 5 else 3)
+    for p in outline_of([(x, y) for y in range(base - 6, base) for x in range(c - 4, c + 4)]):
+        if p[1] < base:
+            L.put(*p, "pot", 0)
+    for y in (base - 8, base - 7):  # the trunk
+        L.put(c - 1, y, "wood", 1)
+        L.put(c, y, "wood", 3)
+    tiers = [(top_y, 34, 0.6, 4.5), (32, 40, 1.8, 6.6), (38, 47, 2.6, 8.6)]
+    pts, row_of = set(), {}
+    for n, (t0, t1, h0, h1) in enumerate(tiers):
+        for y in range(t0, t1 + 1):
+            hw = h0 + (h1 - h0) * (y - t0) / (t1 - t0)
+            for x in range(round(c - hw), round(c + hw)):
+                if y == t1 and (x - c) % 3 == 1:  # a ragged hem
+                    continue
+                pts.add((x, y))
+                row_of.setdefault((x, y), (n, hw))
+    for (x, y) in pts:
+        n, hw = row_of[(x, y)]
+        rel = (x + 0.5 - c) / hw
+        t0, t1 = tiers[n][0], tiers[n][1]
+        lvl = 3 + (1 if rel > 0.35 else 0) - (1 if rel < -0.4 else 0)
+        if y >= t1 - 1:
+            lvl -= 1
+        if n and y <= tiers[n - 1][1] + 1:  # under the tier above
+            lvl -= 1
+        if rnd.random() < 0.08:
+            lvl += 1
+        L.put(x, y, "pine", max(1, min(5, lvl)))
+    for p in outline_of(pts):
+        if p[1] < base - 8 or abs(p[0] + 0.5 - c) > 1:
+            L.put(*p, "pine", 0)
+    for bx, by, mat in [(184, 31, "b1"), (187, 36, "b4"), (181, 38, "b2"), (189, 42, "b1"),
+                        (184, 44, "b5"), (179, 45, "b4"), (191, 46, "b2")]:
+        for dx, dy, lvl in [(0, 0, 5), (1, 0, 3), (0, 1, 3), (1, 1, 2)]:
+            L.put(bx + dx, by + dy, mat, lvl)
+    return pts
+
+
+def tree_bulbs(pts):
+    """Fairy lights strung across the tree, every third pixel of three sloping lines."""
+    c = TREE_C
+    out = []
+    for y0, x0, x1, slope in [(33, c - 3, c + 3, 0.35), (40, c - 5, c + 6, 0.3), (46, c - 7, c + 8, 0.25)]:
+        for x in range(x0, x1, 3):
+            y = round(y0 - (x - x0) * slope)
+            if (x, y) in pts:
+                out.append((x, y))
+    return out
+
+
+def tree_star():
+    c = TREE_C
+    rows = ["..#..", "#####", ".###.", ".#.#."]
+    return {(c - 2 + x, 23 + y) for y, r in enumerate(rows) for x, ch in enumerate(r) if ch == "#"}
+
+
+def gifts(L):
+    """Two presents on the desk, under the window."""
+    base = DESK_Y + 2
+    for x0, w, h, mat, rib in ((221, 10, 8, "b1", "b4"), (232, 7, 6, "b2", "b6")):
+        y0 = base - h
+        rx = x0 + w // 2
+        pts = [(x, y) for x in range(x0, x0 + w) for y in range(y0, base)]
+        for x, y in pts:
+            m = rib if x == rx or y == y0 + 3 else mat
+            lvl = 3
+            if x == x0:
+                lvl = 2
+            elif x == x0 + w - 1:
+                lvl = 4
+            if y == y0:
+                lvl = 5
+            elif y == y0 + 1:
+                lvl = 2 if m == mat else 3
+            L.put(x, y, m, lvl)
+        for p in outline_of(pts):
+            if p[1] < base:
+                L.put(*p, mat, 0)
+        for dx, dy, lvl in [(-2, -2, 4), (-1, -1, 3), (1, -1, 3), (2, -2, 4), (-3, -2, 0), (3, -2, 0),
+                            (-2, -3, 0), (2, -3, 0), (-1, -2, 0), (1, -2, 0), (0, -1, 2)]:
+            L.put(rx + dx, y0 + dy, rib, lvl)
+
+
+def garland_path():
+    """The wire of each swag, a parabola between two nails."""
+    for (xa, ya), (xb, yb), sag in GARLAND:
+        pts = []
+        for x in range(xa, xb + 1):
+            t = (x - xa) / (xb - xa)
+            pts.append((x, round(ya + (yb - ya) * t + sag * 4 * t * (1 - t))))
+        yield pts
+
+
+def garland(L):
+    """The wires and sockets; returns where each bulb hangs."""
+    bulbs = []
+    for pts in garland_path():
+        for x, y in pts:
+            L.put(x, y, "pine", 1)
+        for x, y in pts[2:-1:4]:
+            L.put(x, y + 1, "pine", 0)
+            bulbs.append((x, y + 2))
+    return bulbs
+
+
+def bulb_layers(bulbs, night, solid=()):
+    """Unlit glass as a plain layer, then three twinkling groups of lit bulbs."""
+    off, groups = Layer(), [Layer(), Layer(), Layer()]
+    for i, (x, y) in enumerate(bulbs):
+        col = BULBS[i % len(BULBS)]
+        off.emit(x, y, mix(col, "#000000", 0.55))
+        g = groups[i % 3]
+        if night:
+            for dx, dy in [(-1, 0), (1, 0), (0, 1), (-1, 1), (1, 1), (0, 2)]:
+                if (x + dx, y + dy) not in solid:
+                    g.emit(x + dx, y + dy, mix(col, "#2a2238", 0.62))
+        g.emit(x, y, mix(col, "#ffffff", 0.25) if night else col)
+    return off, groups
+
+
+def roof_snow(O, night, far, near):
+    """A line of snow on every roof, far and near, seen through the glass."""
+    x0, y0, w, h = WIN
+    cap, lit = ("#59629a", "#7d87bf") if night else ("#e4eef6", "#ffffff")
+    town = (far, near, "#ffd27a")
+    snow = {}
+    for x in range(x0 + 2, x0 + w - 2):
+        for y in range(y0 + 5, y0 + h - 3):
+            here = O.cells.get((x, y), (None, None))[1]
+            above = O.cells.get((x, y - 1), (None, None))[1]
+            if here in (far, near) and (above not in town or (here == near and above == far)):
+                snow[(x, y)] = lit if x % 3 else cap
+                if above not in town and x % 4 == 0:
+                    snow[(x, y - 1)] = cap
+    for (x, y), col in snow.items():
+        O.emit(x, y, col)
+
+
+def ledge_snow(night, rnd):
+    """Snow piled on the outer ledge, along the bottom of the glass."""
+    x0, y0, w, h = WIN
+    gx0, gx1, gy1 = x0 + 4, x0 + w - 4, y0 + h - 4
+    lit, shade = ("#aeb8e6", "#6f79ae") if night else ("#ffffff", "#d5e4f0")
+    S = Layer()
+    depth = 2
+    for x in range(gx0, gx1):
+        depth = max(1, min(4, depth + rnd.choice([-1, 0, 0, 1])))
+        for k in range(depth):
+            S.emit(x, gy1 - 1 - k, lit if k == depth - 1 else shade)
+    for x in (gx0, gx1 - 1):  # drifts in the corners
+        for k in range(5):
+            S.emit(x, gy1 - 1 - k, lit if k == 4 else shade)
+    return S
+
+
+def snowfall(night, rnd, n, color, big=0):
+    """Flakes over the glass, the full height of the banner, for @fall to scroll."""
+    x0, y0, w, h = WIN
+    F = Layer()
+    for _ in range(n):
+        x, y = rnd.randrange(x0 + 3, x0 + w - 3), rnd.randrange(H)
+        F.emit(x, y, color)
+    for _ in range(big):
+        x, y = rnd.randrange(x0 + 4, x0 + w - 5), rnd.randrange(H - 1)
+        for dx, dy in [(0, 0), (1, 0), (0, 1), (1, 1)]:
+            F.emit(x + dx, y + dy, color if (dx, dy) != (1, 1) else mix(color, "#8fa6c8", 0.4))
+    return F
+
+
+BURSTS = [  # centre, size, start (% of the loop), colours: white-hot, main, dying
+    ((236, 15), 1, 0, ("#fff6cf", "#ffd23f", "#b8741c")),
+    ((216, 19), 0.9, 33, ("#ffe0f2", "#ff5fa8", "#8f2f66")),
+    ((229, 13), 0.7, 66, ("#e2fff6", "#4fe0c0", "#2a7f86")),
+]
+BURST_PERIOD = "6s"
+
+
+def fireworks(sky_test):
+    """Every burst as seven frames (rocket, rocket, flash, three rings, embers)."""
+    layers = []
+    for n, ((cx, cy), k, at, (hot, main, dim)) in enumerate(BURSTS):
+        rays = [(math.cos(a), math.sin(a)) for a in
+                (math.radians(k * 30 + n * 11) for k in range(12))]
+        frames = []
+
+        def frame():
+            F = Layer()
+            frames.append(F)
+            return F
+
+        def dot(F, x, y, col):
+            x, y = round(x), round(y)
+            if sky_test(x, y):
+                F.emit(x, y, col)
+
+        F = frame()  # rocket, low
+        for j, col in enumerate([hot, main, dim]):
+            dot(F, cx, cy + 8 + j, col)
+        F = frame()  # rocket, high
+        for j, col in enumerate([hot, main, dim, dim]):
+            dot(F, cx, cy + 3 + j, col)
+        F = frame()  # flash
+        dot(F, cx, cy, "#ffffff")
+        for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+            dot(F, cx + dx, cy + dy, hot)
+        for dx, dy in [(-1, -1), (1, -1), (-1, 1), (1, 1)]:
+            dot(F, cx + dx, cy + dy, main)
+        for i, (r_tip, r_tail, drop) in enumerate([(3, 1, 0), (5.5, 3, 0), (7, 5, 1)]):
+            F = frame()  # a ring of streaks, hot tips, cooling tails
+            for ux, uy in rays:
+                r = r_tail
+                while r < r_tip:
+                    dot(F, cx + ux * r * k, cy + uy * r * k + drop * r / r_tip, dim if i else main)
+                    r += 0.5
+                dot(F, cx + ux * r_tip * k, cy + uy * r_tip * k + drop, main if i else hot)
+        F = frame()  # embers, falling and thinning
+        for j, (ux, uy) in enumerate(rays):
+            if j % 2 == 0:
+                dot(F, cx + ux * 7.5 * k, cy + uy * 7.5 * k + 3, dim if j % 4 else main)
+        bounds = [0, 5, 9, 12, 16, 21, 27, 34]
+        for i, F in enumerate(frames):
+            a, b = at + bounds[i], at + bounds[i + 1]
+            hidden = "" if (n == 0 and i == 4) else "h"  # the one a still image shows
+            layers.append((f"burst{n + 1}-{i + 1}@seq{a}-{b}-{BURST_PERIOD}{hidden}", F))
+    return layers
+
+
+def year_board(night):
+    """The board's turn-taking: the name, then the year, each with two blinks."""
+    bx, by, bw, bh = BOARD
+    lit, glow = ("#ffc54d", "#3a2414") if night else ("#ffad33", "#2e1c14")
+    star, star_glow = ("#ff7a8a", "#3a1820") if night else ("#ff5a6e", "#2e1418")
+
+    def led_layer(dots, col, halo):
+        le = Layer()
+        for x, y in dots:
+            for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                if (x + dx, y + dy) not in dots:
+                    le.emit(x + dx, y + dy, halo)
+        for p in dots:
+            le.emit(*p, col)
+        return le
+
+    def off_layer(every):
+        off = Layer()
+        for x, y in every:
+            for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                if (x + dx, y + dy) not in every:
+                    off.emit(x + dx, y + dy, "#0e0f15")
+        for p in every:
+            off.emit(*p, "#2b1d18")
+        return off
+
+    out = []
+    name = led_letters()
+    for i, dots in enumerate(name):
+        out.append((f"led{i + 1}@seq{3 + i * 3}-44-14s", led_layer(dots, lit, glow)))
+    every = set().union(*name)
+    for n, w in enumerate(["seq30-32-14sh", "seq35-37-14sh"]):
+        out.append((f"led-off{n + 1}@{w}", off_layer(every)))
+    year = led_letters(YEAR, col=1)
+    digits, stars = year[1:-1], year[0] | year[-1]
+    for i, dots in enumerate(digits):
+        out.append((f"year{i + 1}@seq{50 + i * 4}-94-14sh", led_layer(dots, lit, glow)))
+    out.append(("year-stars@seq66-94-14sh", led_layer(stars, star, star_glow)))
+    every = set().union(*year)
+    for n, w in enumerate(["seq78-80-14sh", "seq83-85-14sh"]):
+        out.append((f"year-off{n + 1}@{w}", off_layer(every)))
+    return out
+
+
 # ---------------------------------------------------------------- the scene
 
 
-def scene(theme, board=True):
+def scene(theme, board=True, newyear=False):
     rnd = random.Random(11)
     night = theme == "dark"
     glass = glass_test()
     R = Layer()
     wall(R, glass)
     shelf(R, rnd)
-    clock(R, night)
+    clock(R, night, newyear)
     window(R)
     desk(R, rnd)
     head = lamp(R, night)
@@ -737,6 +1038,18 @@ def scene(theme, board=True):
     chair(R)
     if board:
         led_board(R)
+    if newyear:
+        ny = random.Random(2027)
+        pine = tree(R, ny)
+        gifts(R)
+        bulbs = garland(R) + tree_bulbs(pine)
+        glow = {}  # by night every bulb warms the wall a little
+        for gx, gy in bulbs:
+            for y in range(gy - 6, gy + 7):
+                for x in range(gx - 6, gx + 7):
+                    d = math.hypot(x - gx, y - gy)
+                    if d < 6:
+                        glow[(x, y)] = max(glow.get((x, y), 0), 0.9 * (1 - d / 6))
     cast_shadows(R, theme, head[0])
     bx, by, bw, bh = BOARD
 
@@ -751,6 +1064,8 @@ def scene(theme, board=True):
             if DESK_Y <= y <= DESK_Y + 6:
                 v += 1.2 * max(0, 1 - abs(x - lx - 4) / 30)
             v += 1.1 * max(0, 1 - math.hypot(x - mx, y - my) / 34)
+            if newyear:
+                v += glow.get((x, y), 0)
             if board:
                 dx = max(bx - x, 0, x - (bx + bw))
                 dy = max(by - y, 0, y - (by + bh))
@@ -771,6 +1086,12 @@ def scene(theme, board=True):
     if os.path.exists(BORROWED):
         borrow(room, R, theme, light)
     O, lights = outside(theme, rnd)
+    if newyear:
+        far, near = ("#1a1f42", "#141834") if night else ("#a9c2d6", "#86a3bb")
+        town = {p for p, (_, c) in O.cells.items() if c in (far, near, "#ffd27a", "#fff3c4")}  # and the moon
+        x0, y0, w, h = WIN
+        sky_test = lambda x, y: (x, y) not in town  # noqa: E731
+        roof_snow(O, night, far, near)
     layers = [("outside", render(O, theme, lambda x, y: 0))]
 
     if night:
@@ -795,6 +1116,16 @@ def scene(theme, board=True):
                             cl.emit(x, y, "#ffffff" if y < cy + 2 else "#dceefa")
         layers.append(("clouds@drift", render(cl, theme, lambda x, y: 0)))
 
+    if newyear:
+        flat = lambda L: render(L, theme, lambda x, y: 0)  # noqa: E731
+        if night:
+            layers += [(n, flat(F)) for n, F in fireworks(sky_test)]
+        far_c, near_c = ("#7f8bc0", "#d4dcff") if night else ("#e3eff9", "#ffffff")
+        few = 0.6 if night else 1  # thinner by night, so the fireworks read
+        layers.append(("snow-far@fall26", flat(snowfall(night, ny, round(70 * few), far_c))))
+        layers.append(("snow-near@fall13", flat(snowfall(night, ny, round(22 * few), near_c, big=3 if night else 5))))
+        layers.append(("ledge-snow", flat(ledge_snow(night, ny))))
+
     gl = Layer()  # reflections on the glass
     x0, y0, w, h = WIN
     for i in range(7):
@@ -805,11 +1136,30 @@ def scene(theme, board=True):
     layers.append(("glass", render(gl, theme, lambda x, y: 0)))
     layers.append(("room", room))
 
+    if newyear:
+        solid = {p for p, (m, _) in R.cells.items() if m != "wall"}
+        off, groups = bulb_layers(bulbs, night, solid)
+        star = Layer()
+        pts = tree_star()
+        core, rim, halo = ("#fff1a6", "#ffc93d", "#4a3a28") if night else ("#ffe066", "#e0a020", None)
+        if halo:
+            for x, y in outline_of(pts):
+                if (x, y) not in solid:
+                    star.emit(x, y, halo)
+        for x, y in pts:
+            star.emit(x, y, core if (x - TREE_C, y) in [(0, 23), (0, 24), (0, 25), (-1, 24), (1, 24)] else rim)
+        layers.append(("bulbs-off", flat(off)))
+        layers.append(("star", flat(star)))
+        for i, g in enumerate(groups):
+            layers.append((f"bulbs{i + 1}@twinkle{i + 1}", flat(g)))
+
     E, cur = screen(theme)
     layers.append(("screen", render(E, theme, lambda x, y: 0)))
     layers.append(("cursor@cursor", render(cur, theme, lambda x, y: 0)))
 
-    if board:
+    if board and newyear:
+        layers += [(n, render(L, theme, lambda x, y: 0)) for n, L in year_board(night)]
+    elif board:
         lit, glow = ("#ffc54d", "#3a2414") if night else ("#ffad33", "#2e1c14")
         letters = led_letters()
         for i, dots in enumerate(letters):
